@@ -203,12 +203,12 @@ def test_streamlit_apptest_page_5_sql_workbench_security_and_history() -> None:
     assert at5.session_state["sql_last_result"].status == "blocked"
     assert len(at5.session_state["sql_history"]) == 2
 
-    # 3. Submit oversized single value — hits SQLITE_LIMIT_LENGTH cleanly
+    # 3. Submit disallowed zeroblob() — blocked by Layer 4 explicit analytical function allowlist
     at5.text_area(key="sql_editor_text").set_value("SELECT zeroblob(2097152);").run()
     at5.button(key="sql_run_btn").click().run()
     assert len(at5.exception) == 0
-    assert at5.session_state["sql_last_result"].status == "error"
-    assert "1 MiB" in (at5.session_state["sql_last_result"].error_message or "")
+    assert at5.session_state["sql_last_result"].status == "blocked"
+    assert "security policy" in (at5.session_state["sql_last_result"].error_message or "").lower()
 
     # 4. Submit 101 columns — hits SQLITE_LIMIT_COLUMN cleanly
     col101 = "SELECT " + ", ".join(str(i) for i in range(101))
@@ -270,5 +270,147 @@ def test_page_5_editor_header_and_column_config_helpers() -> None:
     assert set(cfg.keys()) == set(sample_df.columns)
     assert est_px > 0
     assert cfg["revenue"]["label"] == "revenue"
+
+
+def test_page_5_all_ui_states_history_cap_schema_and_exports() -> None:
+    if not repository.is_database_ready(DB_PATH):
+        return
+
+    def _run_page_5() -> None:
+        from config import DB_PATH as _DB
+        from src.db import repository as _repo
+        from src.pages import sql_explorer as _p5
+        from src.ui.state import ActiveFilters as _AF
+
+        batch = _repo.get_active_batch(_DB)
+        opts = _repo.get_filter_options(_DB)
+        flt = _AF(
+            batch_id=int(batch["batch_id"]),
+            start_date=opts.min_date,
+            end_date=opts.max_date,
+            market_mode="All Markets",
+            countries=None,
+            include_non_product=False,
+        )
+        _p5.render(flt, _DB)
+
+    at = AppTest.from_function(_run_page_5, default_timeout=90)
+    at.run()
+    assert len(at.exception) == 0
+
+    # 1. Zero-row result state + export buttons present
+    at.text_area(key="sql_editor_text").set_value(
+        "SELECT stock_code, description FROM products WHERE stock_code = '__NO_MATCH__';"
+    ).run()
+    at.button(key="sql_run_btn").click().run()
+    assert len(at.exception) == 0
+    zero_res = at.session_state["sql_last_result"]
+    assert zero_res.status == "succeeded" and zero_res.row_count == 0
+    assert zero_res.columns == ("stock_code", "description")
+    assert any(b.key == "sql_export_csv" for b in at.get("download_button"))
+    assert any(b.key == "sql_export_xlsx" for b in at.get("download_button"))
+
+    # 2. Truncated result state (row_limit=100 on 524,878-row transactions table)
+    at.selectbox(key="sql_row_limit").select(100).run()
+    at.text_area(key="sql_editor_text").set_value(
+        "SELECT transaction_id, invoice_no FROM transactions"
+    ).run()
+    at.button(key="sql_run_btn").click().run()
+    assert len(at.exception) == 0
+    trunc_res = at.session_state["sql_last_result"]
+    assert trunc_res.status == "succeeded"
+    assert trunc_res.row_count == 100
+    assert trunc_res.is_truncated is True
+    assert any("truncated" in m.value.lower() for m in at.markdown)
+
+    # 3. Generic SQL error state
+    at.text_area(key="sql_editor_text").set_value("SELECT FROM products").run()
+    at.button(key="sql_run_btn").click().run()
+    assert len(at.exception) == 0
+    err_res = at.session_state["sql_last_result"]
+    assert err_res.status == "error"
+    assert err_res.error_message
+
+    # 4. Timeout state (patched cleanly without changing production code)
+    from src.db.sql_runner import QueryExecutionResult, ResourceLimitStatus
+
+    timeout_stub = QueryExecutionResult(
+        status="timeout",
+        dataframe=pd.DataFrame(),
+        columns=(),
+        row_count=0,
+        row_limit=100,
+        is_truncated=False,
+        execution_ms=10_005.0,
+        error_message="Query exceeded the 10.0-second execution timeout and was cancelled safely.",
+        statement_type="SELECT",
+        resource_limits=ResourceLimitStatus(
+            applied={},
+            unsupported=("SQLITE_LIMIT_LENGTH",),
+            mismatched={"SQLITE_LIMIT_COLUMN": (100, 2000)},
+        ),
+    )
+    with patch("src.pages.sql_explorer.execute_readonly_sql", return_value=timeout_stub):
+        at.text_area(key="sql_editor_text").set_value("SELECT 1 AS a").run()
+        at.button(key="sql_run_btn").click().run()
+    assert len(at.exception) == 0
+    assert at.session_state["sql_last_result"].status == "timeout"
+    # Unverified / mismatched resource-limit notice surfaced transparently
+    md_blob = "\n".join(m.value for m in at.markdown)
+    assert "SQLITE_LIMIT_LENGTH" in md_blob
+    assert "SQLITE_LIMIT_COLUMN" in md_blob
+    assert "timeout" in md_blob.lower()
+
+    # 5. Schema Explorer interaction: switch object and insert preview SELECT
+    at.selectbox(key="sql_schema_select").select_index(1).run()
+    schema_btn = next(b for b in at.button if b.key and b.key.startswith("schema_preview_"))
+    selected_obj_name = schema_btn.key.replace("schema_preview_", "", 1)
+    schema_btn.click().run()
+    assert len(at.exception) == 0
+    assert f"FROM {selected_obj_name}" in at.session_state["sql_editor_text"]
+    assert at.session_state["sql_active_starter_id"] is None
+
+    # 6. Starter Queries filter + Load Query into Editor + Clear Editor
+    at.selectbox(key="sql_starter_cat").select("Customers").run()
+    load_btn = next(b for b in at.button if b.key and b.key.startswith("load_starter_"))
+    expected_starter_id = load_btn.key.replace("load_starter_", "", 1)
+    load_btn.click().run()
+    assert len(at.exception) == 0
+    assert at.session_state["sql_active_starter_id"] == expected_starter_id
+
+    at.button(key="sql_clear_btn").click().run()
+    assert at.session_state["sql_editor_text"] == ""
+    assert at.session_state["sql_active_starter_id"] is None
+
+    # 7. Query history 25-entry cap (newest first, oldest evicted) & Clear History
+    at.text_area(key="sql_editor_text").set_value("SELECT 1 AS ping").run()
+    for i in range(27):
+        at.text_area(key="sql_editor_text").set_value(f"SELECT {i} AS seq").run()
+        at.button(key="sql_run_btn").click().run()
+    assert len(at.exception) == 0
+    hist = at.session_state["sql_history"]
+    assert len(hist) == 25
+    assert "SELECT 26 AS seq" in hist[0]["sql"]
+    assert all("SELECT 0 AS seq" not in item["sql"] for item in hist)
+
+    at.button(key="sql_clear_hist").click().run()
+    assert len(at.exception) == 0
+    assert at.session_state["sql_history"] == []
+
+
+def test_app_py_registers_all_five_pages_including_sql_workbench() -> None:
+    from config import BASE_DIR
+
+    app_text = (BASE_DIR / "app.py").read_text(encoding="utf-8")
+    for expected_title, expected_path in (
+        ("Executive Overview", "overview"),
+        ("Customer Intelligence", "customers"),
+        ("Product Performance", "products"),
+        ("Cohort Retention", "cohorts"),
+        ("SQL Analytics & Data Explorer", "sql-workbench"),
+    ):
+        assert expected_title in app_text
+        assert f'url_path="{expected_path}"' in app_text
+
 
 

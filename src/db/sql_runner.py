@@ -2,16 +2,24 @@
 
 Security layers:
   1. Comment/string-aware lexical validator: enforces <= 20,000 UTF-8 bytes, single statement,
-     only SELECT / non-recursive WITH / VALUES, blocks WITH RECURSIVE and mutating/admin keywords.
+     only SELECT / non-recursive WITH / VALUES, blocks WITH RECURSIVE and mutating/admin keywords
+     (allows REPLACE(...) strictly as a string function call, never REPLACE INTO).
   2. Truly read-only SQLite URI connection (?mode=ro + PRAGMA query_only=ON, no executescript).
   3. Connection-level resource limits via Connection.setlimit() verified with getlimit()
      (gracefully records unsupported or mismatched limits without claiming enforcement).
-  4. Default-deny SQLite authorizer allowlisting only the 6 approved tables & 4 approved views,
-     blocking sqlite_master/sqlite_schema/temp objects, writes, DDL, PRAGMA, ATTACH/DETACH,
-     transactions, WITH RECURSIVE (action 33), and dangerous functions.
-  5. Execution timeout via set_progress_handler() and row cap via fetchmany(row_limit + 1).
+  4. Default-deny SQLite authorizer allowlisting only the 6 approved tables & 4 approved views
+     and an explicit analytical SQLite function allowlist (ALLOWED_FUNCTIONS), blocking
+     sqlite_master/sqlite_schema/temp objects, writes, DDL, PRAGMA, ATTACH/DETACH, transactions,
+     WITH RECURSIVE (action 33), and unapproved functions (zeroblob, randomblob, printf, etc.).
+  5. Cooperative timeout via set_progress_handler() every 2,000 VM instructions (note: SQLite's
+     progress handler cannot interrupt a single blocking C function call mid-execution until it
+     returns to the VM), row cap via single-row fetchone() by default (hard-capped <= 10 rows per
+     batch), and an 8 MiB estimated result-set size limit enforced incrementally per row with
+     immediate BLOB normalization and buffer clearing. Note: this is a payload accounting limit,
+     not a strict OS peak-process-memory guarantee (Python objects, SQLite cache, sorts, and
+     DataFrame construction allocate additional memory).
   6. Column deduplication, safe error sanitization (no paths/tracebacks), and explicit MemoryError
-     handling around both execution and fetching.
+     handling around execution, fetching, and DataFrame construction.
 """
 
 from __future__ import annotations
@@ -30,7 +38,10 @@ from config import (
     ANALYTICAL_QUERIES_PATH,
     DB_PATH,
     DEFAULT_SQL_ROW_LIMIT,
+    MAX_SQL_FETCH_BATCH_SIZE,
+    MAX_SQL_RESULT_BYTES,
     MAX_SQL_ROW_LIMIT,
+    SQL_FETCH_BATCH_SIZE,
     SQL_TIMEOUT_SECONDS,
 )
 from src.db.connection import managed_connection
@@ -39,8 +50,9 @@ from src.db.connection import managed_connection
 # Policy & Resource Limit Constants
 # ---------------------------------------------------------------------------
 MAX_SQL_BYTES = 20_000  # UTF-8 encoded byte length (matches SQLITE_LIMIT_SQL_LENGTH)
-PROGRESS_HANDLER_INTERVAL = 10_000
+PROGRESS_HANDLER_INTERVAL = 2_000  # Cooperative VM-instruction interval (cannot abort mid-C-call)
 MAX_EXCEL_METADATA_SQL_CHARS = 1_000
+_SCALAR_CELL_OVERHEAD_BYTES = 16  # Conservative per-cell Python overhead for byte accounting
 
 APPROVED_TABLES: tuple[str, ...] = (
     "ingestion_batches",
@@ -58,18 +70,58 @@ APPROVED_VIEWS: tuple[str, ...] = (
 )
 ALLOWED_READ_OBJECTS: frozenset[str] = frozenset(APPROVED_TABLES + APPROVED_VIEWS)
 
-DENIED_FUNCTIONS: frozenset[str] = frozenset(
+# Explicit allowlist of analytical SQLite functions (replaces previous denylist).
+# Blocks load_extension, readfile, writefile, sqlite_*, zeroblob, randomblob, printf, hex, etc.
+ALLOWED_FUNCTIONS: frozenset[str] = frozenset(
     {
-        "load_extension",
-        "readfile",
-        "writefile",
-        "edit",
-        "fts3_tokenizer",
-        "sqlite_compileoption_get",
-        "sqlite_compileoption_used",
-        "sqlite_source_id",
-        "sqlite_offset",
-        "sqlite_version",
+        # Core, math, and null handling
+        "abs",
+        "ceil",
+        "ceiling",
+        "floor",
+        "round",
+        "coalesce",
+        "ifnull",
+        "iif",
+        "nullif",
+        "min",
+        "max",
+        "typeof",
+        # Aggregate and window functions
+        "avg",
+        "count",
+        "sum",
+        "total",
+        "lag",
+        "lead",
+        "rank",
+        "dense_rank",
+        "row_number",
+        "ntile",
+        "percent_rank",
+        "cume_dist",
+        "first_value",
+        "last_value",
+        "nth_value",
+        # Strings and pattern matching operators
+        "length",
+        "lower",
+        "upper",
+        "trim",
+        "ltrim",
+        "rtrim",
+        "substr",
+        "substring",
+        "instr",
+        "replace",
+        "like",
+        "glob",
+        # Date and time functions
+        "date",
+        "time",
+        "datetime",
+        "strftime",
+        "julianday",
     }
 )
 
@@ -82,7 +134,7 @@ SQL_RESOURCE_LIMITS: dict[str, int] = {
     "SQLITE_LIMIT_EXPR_DEPTH": 64,               # max expression nesting depth
     "SQLITE_LIMIT_COMPOUND_SELECT": 10,          # max UNION/INTERSECT/EXCEPT terms
     "SQLITE_LIMIT_VDBE_OP": 25_000,              # max VM bytecode ops (may raise MemoryError)
-    "SQLITE_LIMIT_LIKE_PATTERN_LENGTH": 1_000,   # max LIKE/GLOB pattern length
+    "SQLITE_LIMIT_LIKE_PATTERN_LENGTH": 200,     # tightened LIKE/GLOB pattern cap
 }
 
 _ALLOWED_START_KEYWORDS: frozenset[str] = frozenset({"SELECT", "WITH", "VALUES"})
@@ -91,7 +143,6 @@ _FORBIDDEN_KEYWORDS: frozenset[str] = frozenset(
         "INSERT",
         "UPDATE",
         "DELETE",
-        "REPLACE",
         "DROP",
         "ALTER",
         "CREATE",
@@ -437,7 +488,7 @@ def validate_readonly_sql(sql: str) -> QueryValidationResult:
         )
 
     # Check non-literal keyword tokens for forbidden writes/DDL/admin or recursive CTEs
-    for kind, val in tokens:
+    for idx, (kind, val) in enumerate(tokens):
         if kind != "WORD":
             continue
         if val == "RECURSIVE":
@@ -447,6 +498,18 @@ def validate_readonly_sql(sql: str) -> QueryValidationResult:
                 error_message="Recursive CTEs (WITH RECURSIVE) are blocked in this read-only workbench.",
                 statement_type=None,
             )
+        if val == "REPLACE":
+            next_tok = tokens[idx + 1] if idx + 1 < len(tokens) else None
+            if next_tok != ("OTHER", "("):
+                return QueryValidationResult(
+                    is_valid=False,
+                    cleaned_sql="",
+                    error_message=(
+                        "Blocked SQL keyword 'REPLACE'. Only the REPLACE(...) string function is permitted."
+                    ),
+                    statement_type=None,
+                )
+            continue
         if val in _FORBIDDEN_KEYWORDS:
             return QueryValidationResult(
                 is_valid=False,
@@ -535,9 +598,9 @@ def _install_readonly_authorizer(conn: sqlite3.Connection) -> None:
             return sqlite3.SQLITE_DENY
 
         if action == sqlite3.SQLITE_FUNCTION:
-            if arg2 and arg2.lower() in DENIED_FUNCTIONS:
-                return sqlite3.SQLITE_DENY
-            return sqlite3.SQLITE_OK
+            if arg2 and arg2.lower() in ALLOWED_FUNCTIONS:
+                return sqlite3.SQLITE_OK
+            return sqlite3.SQLITE_DENY
 
         # Explicit default-deny (covers writes, DDL, PRAGMA, ATTACH/DETACH, transactions,
         # savepoints, and SQLITE_RECURSIVE = 33).
@@ -552,41 +615,109 @@ def _install_readonly_authorizer(conn: sqlite3.Connection) -> None:
 # Output Formatting & Error Sanitization
 # ---------------------------------------------------------------------------
 def _deduplicate_columns(raw_names: list[str]) -> tuple[str, ...]:
-    """Ensure unique result column names so DataFrame/Excel exports never crash on self-joins."""
-    seen: dict[str, int] = {}
+    """Ensure deterministic, case-insensitively unique result column names.
+
+    Prevents DataFrame/Excel collisions on self-joins, case variants, and generated suffixes
+    while keeping unique original column labels unchanged.
+    """
+    seen_counts: dict[str, int] = {}
+    used_lower: set[str] = set()
     unique: list[str] = []
     for raw in raw_names:
         base = str(raw).strip() or "col"
-        count = seen.get(base, 0) + 1
-        seen[base] = count
-        if count == 1:
-            unique.append(base)
+        key = base.lower()
+        count = seen_counts.get(key, 0) + 1
+        seen_counts[key] = count
+        if count == 1 and key not in used_lower:
+            candidate = base
         else:
-            candidate = f"{base}_{count}"
-            while candidate in seen:
-                count += 1
-                candidate = f"{base}_{count}"
-            seen[candidate] = 1
-            unique.append(candidate)
+            suffix = max(count, 2)
+            candidate = f"{base}_{suffix}"
+            while candidate.lower() in used_lower:
+                suffix += 1
+                candidate = f"{base}_{suffix}"
+        used_lower.add(candidate.lower())
+        unique.append(candidate)
     return tuple(unique)
 
 
-def _normalize_blob_cells(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
-    """Convert raw bytes values into readable BLOB tags so DataFrame and Excel exports stay safe."""
-    if not rows:
-        return rows
-    has_bytes = any(isinstance(val, (bytes, bytearray, memoryview)) for row in rows for val in row)
-    if not has_bytes:
-        return rows
-    cleaned: list[tuple[Any, ...]] = []
-    for row in rows:
-        cleaned.append(
-            tuple(
-                f"<BLOB {len(val)} bytes>" if isinstance(val, (bytes, bytearray, memoryview)) else val
-                for val in row
-            )
-        )
-    return cleaned
+class _AggregateMemoryLimitExceeded(Exception):
+    """Raised immediately during incremental fetch when result exceeds max_result_bytes."""
+
+
+def _estimate_and_normalize_row(row: Any) -> tuple[tuple[Any, ...], int]:
+    """Normalize raw BLOBs immediately (freeing bytes) and return (normalized_row, est_bytes)."""
+    norm: list[Any] = []
+    row_bytes = 0
+    for val in row:
+        if isinstance(val, (bytes, bytearray, memoryview)):
+            raw_len = len(val)
+            row_bytes += raw_len + _SCALAR_CELL_OVERHEAD_BYTES
+            norm.append(f"<BLOB {raw_len} bytes>")
+        elif isinstance(val, str):
+            row_bytes += len(val.encode("utf-8")) + _SCALAR_CELL_OVERHEAD_BYTES
+            norm.append(val)
+        elif val is None or isinstance(val, (int, float, bool)):
+            row_bytes += _SCALAR_CELL_OVERHEAD_BYTES
+            norm.append(val)
+        else:
+            row_bytes += len(str(val).encode("utf-8")) + _SCALAR_CELL_OVERHEAD_BYTES
+            norm.append(val)
+    return tuple(norm), row_bytes
+
+
+def _fetch_rows_bounded(
+    cursor: Any,
+    row_limit: int,
+    max_result_bytes: int,
+    batch_size: int = SQL_FETCH_BATCH_SIZE,
+) -> tuple[list[tuple[Any, ...]], bool, int]:
+    """Incrementally fetch rows (fetchone by default; fetchmany hard-capped at <= 10 rows).
+
+    Checks estimated UTF-8/raw-BLOB payload bytes on every row before retaining it and releases
+    temporary references immediately if max_result_bytes is exceeded. Note: this is a payload
+    accounting cap, not a strict OS peak-process-memory guarantee.
+    """
+    collected: list[tuple[Any, ...]] = []
+    total_bytes = 0
+    is_truncated = False
+    target = row_limit + 1
+    chunk_cap = max(1, min(int(batch_size), MAX_SQL_FETCH_BATCH_SIZE))
+
+    try:
+        while len(collected) < target:
+            remaining = target - len(collected)
+            if chunk_cap == 1:
+                single = cursor.fetchone()
+                if single is None:
+                    break
+                batch: Any = (single,)
+            else:
+                batch = cursor.fetchmany(min(chunk_cap, remaining))
+                if not batch:
+                    break
+
+            for raw_row in batch:
+                norm_row, row_bytes = _estimate_and_normalize_row(raw_row)
+                raw_row = None  # Drop raw row (and any raw BLOB reference) promptly
+                total_bytes += row_bytes
+                if total_bytes > max_result_bytes:
+                    collected.clear()
+                    batch = None
+                    raise _AggregateMemoryLimitExceeded(
+                        f"Estimated result-set size exceeded {max_result_bytes:,} bytes during incremental fetch."
+                    )
+                if len(collected) >= row_limit:
+                    is_truncated = True
+                    batch = None
+                    return collected, is_truncated, total_bytes
+                collected.append(norm_row)
+            batch = None
+    except _AggregateMemoryLimitExceeded:
+        collected.clear()
+        raise
+
+    return collected, is_truncated, total_bytes
 
 
 def _strip_sensitive_paths(message: str, db_path: Path | None = None) -> str:
@@ -608,6 +739,7 @@ def _sanitize_execution_error(
     db_path: Path,
     timed_out: bool = False,
     timeout_seconds: float = SQL_TIMEOUT_SECONDS,
+    max_result_bytes: int = MAX_SQL_RESULT_BYTES,
 ) -> tuple[ExecutionStatus, str]:
     """Map database, memory, and timeout exceptions to clean user-friendly messages."""
     if timed_out:
@@ -615,6 +747,14 @@ def _sanitize_execution_error(
             "timeout",
             f"Query exceeded the {timeout_seconds:.1f}-second execution timeout and was cancelled safely. "
             "Add WHERE filters, aggregate with GROUP BY, or reduce joins.",
+        )
+
+    if isinstance(exc, _AggregateMemoryLimitExceeded):
+        limit_mib = max_result_bytes / (1024 * 1024)
+        return (
+            "error",
+            f"Query result exceeded the estimated result-set size limit ({limit_mib:.1f} MiB) and was "
+            "stopped incrementally. Narrow selected columns, add WHERE filters, or lower the row limit.",
         )
 
     if isinstance(exc, MemoryError):
@@ -664,13 +804,13 @@ def _sanitize_execution_error(
     if "like or glob pattern too complex" in raw_lower:
         return (
             "error",
-            "Query exceeded the maximum LIKE/GLOB pattern length (1,000 bytes).",
+            "Query exceeded the maximum LIKE/GLOB pattern length (200 bytes).",
         )
     if "not authorized" in raw_lower or "prohibited" in raw_lower:
         return (
             "blocked",
             "Query blocked by the read-only SQLite security policy. Only approved tables, views, "
-            "and safe non-recursive read operations are permitted.",
+            "analytical functions, and non-recursive read operations are permitted.",
         )
     if "interrupted" in raw_lower:
         return (
@@ -692,11 +832,15 @@ def execute_readonly_sql(
     db_path: Path = DB_PATH,
     row_limit: int = DEFAULT_SQL_ROW_LIMIT,
     timeout_seconds: float = SQL_TIMEOUT_SECONDS,
+    max_result_bytes: int = MAX_SQL_RESULT_BYTES,
+    fetch_batch_size: int = SQL_FETCH_BATCH_SIZE,
     _limits_override: Mapping[str, int] | None = None,
 ) -> QueryExecutionResult:
     """Execute a single read-only SQL query through all 6 defense-in-depth layers."""
     effective_limit = max(1, min(int(row_limit), MAX_SQL_ROW_LIMIT))
     effective_timeout = max(0.01, float(timeout_seconds))
+    effective_max_bytes = max(1, min(int(max_result_bytes), MAX_SQL_RESULT_BYTES))
+    effective_batch_size = max(1, min(int(fetch_batch_size), MAX_SQL_FETCH_BATCH_SIZE, effective_limit + 1))
 
     validation = validate_readonly_sql(sql)
     if not validation.is_valid:
@@ -719,6 +863,7 @@ def execute_readonly_sql(
 
     try:
         with managed_connection(db_path=db_path, readonly=True) as conn:
+            cursor: Any = None
             try:
                 limit_status = apply_sqlite_resource_limits(conn, limits=_limits_override)
                 _install_readonly_authorizer(conn)
@@ -734,11 +879,22 @@ def execute_readonly_sql(
 
                 conn.set_progress_handler(_progress_check, PROGRESS_HANDLER_INTERVAL)
 
-                # Guard BOTH execution and result fetching against SQLite MemoryError / VM limits
+                # Cooperative timeout: SQLite cannot interrupt a single blocking C function call
+                # until control returns to the VM. MemoryError is caught around execute & fetch.
                 cursor = conn.execute(validation.cleaned_sql)
-                fetched_rows = cursor.fetchmany(effective_limit + 1)
                 description = cursor.description
+                rows, is_truncated, _est_bytes = _fetch_rows_bounded(
+                    cursor=cursor,
+                    row_limit=effective_limit,
+                    max_result_bytes=effective_max_bytes,
+                    batch_size=effective_batch_size,
+                )
             finally:
+                if cursor is not None:
+                    try:
+                        cursor.close()
+                    except Exception:
+                        pass
                 # Always clear handlers cleanly before closing connection
                 try:
                     conn.set_progress_handler(None, 0)
@@ -750,13 +906,9 @@ def execute_readonly_sql(
                     pass
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        is_truncated = len(fetched_rows) > effective_limit
-        rows = fetched_rows[:effective_limit]
         raw_col_names = [desc[0] for desc in description] if description else []
         unique_cols = _deduplicate_columns(raw_col_names)
-
-        normalized_rows = _normalize_blob_cells([tuple(r) for r in rows])
-        df = pd.DataFrame(normalized_rows, columns=unique_cols)
+        df = pd.DataFrame(rows, columns=unique_cols)
 
         return QueryExecutionResult(
             status="succeeded",
@@ -777,6 +929,7 @@ def execute_readonly_sql(
             db_path=db_path,
             timed_out=timed_out,
             timeout_seconds=effective_timeout,
+            max_result_bytes=effective_max_bytes,
         )
         return QueryExecutionResult(
             status=status,

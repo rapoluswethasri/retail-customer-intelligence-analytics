@@ -253,20 +253,22 @@ JOIN cohort_sizes cs ON ca.cohort_month = cs.cohort_month
 ORDER BY ca.cohort_month, ca.cohort_index;
 
 -- @id: cancellations_and_returns
--- @title: Cancelled Invoices ('C'-Prefix Credit Memos) by Country
+-- @title: Product-Only Cancelled Invoices ('C'-Prefix Credit Memos) by Country
 -- @category: Data Quality & Adjustments
 -- @concepts: CTE, GROUP BY, Conditional Aggregation, JOIN
--- @description: Summarizes quarantined 'C'-prefixed cancelled invoices from excluded_transactions (unfiltered by is_non_product). UCI does not distinguish cancellations from physical product returns.
+-- @description: Summarizes quarantined 'C'-prefixed cancelled invoices from excluded_transactions using the same product-only scope as valid_sales (excludes non-product codes such as AMAZONFEE, M, POST, CRUK, and BANK CHARGES). UCI does not distinguish cancellations from physical product returns.
 WITH cancelled AS (
     SELECT
-        COALESCE(country, 'Unknown') AS country,
-        COUNT(DISTINCT invoice_no) AS cancelled_invoices,
+        COALESCE(e.country, 'Unknown') AS country,
+        COUNT(DISTINCT e.invoice_no) AS cancelled_invoices,
         COUNT(*) AS cancelled_lines,
-        SUM(ABS(quantity)) AS cancelled_units,
-        ROUND(SUM(abs_line_value), 2) AS cancelled_value
-    FROM excluded_transactions
-    WHERE exclusion_reason = 'cancelled_invoice'
-    GROUP BY COALESCE(country, 'Unknown')
+        SUM(ABS(e.quantity)) AS cancelled_units,
+        ROUND(SUM(e.abs_line_value), 2) AS cancelled_value
+    FROM excluded_transactions e
+    LEFT JOIN products p ON e.stock_code = p.stock_code
+    WHERE e.exclusion_reason = 'cancelled_invoice'
+      AND COALESCE(p.is_non_product, 0) = 0
+    GROUP BY COALESCE(e.country, 'Unknown')
 ),
 valid_sales AS (
     SELECT
