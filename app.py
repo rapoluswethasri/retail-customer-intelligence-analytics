@@ -7,6 +7,7 @@ import streamlit as st
 from config import APP_TITLE, DB_PATH
 from src.db import repository
 from src.pages import (
+    business_insights,
     cohort_retention,
     customer_intelligence,
     executive_overview,
@@ -50,6 +51,9 @@ def main() -> None:
     def _page_sql_explorer() -> None:
         sql_explorer.render(filters, DB_PATH)
 
+    def _page_insights() -> None:
+        business_insights.render(filters, DB_PATH)
+
     nav = st.navigation(
         {
             "Core Dashboards": [
@@ -64,6 +68,12 @@ def main() -> None:
                     title="SQL Analytics & Data Explorer",
                     icon="🗄️",
                     url_path="sql-workbench",
+                ),
+                st.Page(
+                    _page_insights,
+                    title="Business Insights & Recommendations",
+                    icon="💡",
+                    url_path="insights",
                 ),
             ],
         }

@@ -398,7 +398,7 @@ def test_page_5_all_ui_states_history_cap_schema_and_exports() -> None:
     assert at.session_state["sql_history"] == []
 
 
-def test_app_py_registers_all_five_pages_including_sql_workbench() -> None:
+def test_app_py_registers_all_six_pages_including_business_insights() -> None:
     from config import BASE_DIR
 
     app_text = (BASE_DIR / "app.py").read_text(encoding="utf-8")
@@ -408,9 +408,158 @@ def test_app_py_registers_all_five_pages_including_sql_workbench() -> None:
         ("Product Performance", "products"),
         ("Cohort Retention", "cohorts"),
         ("SQL Analytics & Data Explorer", "sql-workbench"),
+        ("Business Insights & Recommendations", "insights"),
     ):
         assert expected_title in app_text
         assert f'url_path="{expected_path}"' in app_text
 
 
+def test_streamlit_apptest_page_6_business_insights_controls_and_states() -> None:
+    if not repository.is_database_ready(DB_PATH):
+        return
 
+    from config import DEFAULT_INSIGHT_THRESHOLDS
+
+    def _run_page_6(
+        start_override: str | None = None,
+        countries_override: tuple[str, ...] | None = None,
+        include_non_product: bool = False,
+    ) -> None:
+        from config import DB_PATH as _DB
+        from src.db import repository as _repo
+        from src.pages import business_insights as _p6
+        from src.ui.state import ActiveFilters as _AF
+
+        batch = _repo.get_active_batch(_DB)
+        opts = _repo.get_filter_options(_DB)
+        flt = _AF(
+            batch_id=int(batch["batch_id"]),
+            start_date=start_override or opts.min_date,
+            end_date=opts.max_date,
+            market_mode="All Markets" if countries_override is None else "Custom",
+            countries=countries_override,
+            include_non_product=include_non_product,
+        )
+        _p6.render(flt, _DB)
+
+    # 1. Baseline real-UCI load
+    at = AppTest.from_function(_run_page_6, default_timeout=90)
+    at.run()
+    assert len(at.exception) == 0, f"Unexpected exceptions on Page 6: {at.exception}"
+    assert len(at.error) == 0, f"Unexpected errors on Page 6: {at.error}"
+
+    # Verify strictly 7 editable threshold inputs initialized from DEFAULT_INSIGHT_THRESHOLDS
+    th_keys = [f"p6_th_{k}" for k in DEFAULT_INSIGHT_THRESHOLDS]
+    assert len(th_keys) == 7
+    for k, default_val in DEFAULT_INSIGHT_THRESHOLDS.items():
+        assert at.session_state[f"p6_th_{k}"] == float(default_val)
+
+    # Verify both download buttons exist
+    dl_keys = {b.key for b in at.get("download_button")}
+    assert "p6_export_csv" in dl_keys
+    assert "p6_export_xlsx" in dl_keys
+
+    # Verify all 4 KPI labels and baseline disclosure banners appear
+    md_text = "\n".join(m.value for m in at.markdown)
+    for expected_label in (
+        "Rules Evaluated",
+        "Warning",
+        "Info",
+        "Healthy / Skipped",
+        "Observed Fact (Evidence)",
+        "Recommended Action",
+        "R01_GEO_CONCENTRATION",
+        "R14_CANCELLATION_OUTLIER_CONC",
+    ):
+        assert expected_label in md_text, f"Missing '{expected_label}' on Page 6"
+
+    # Regression check: no blank/indented lines inside insight-card HTML (prevents raw <pre><code> blocks)
+    card_blocks = [m.value for m in at.markdown if 'class="rip-insight-card"' in m.value]
+    assert len(card_blocks) == 16
+    assert all("\n" not in blk for blk in card_blocks)
+
+    # 2. Adjusting a threshold updates rendered warning status dynamically (R01: 85.14% < 95.0% -> Healthy)
+    at.number_input(key="p6_th_country_concentration_pct").set_value(95.0).run()
+    assert len(at.exception) == 0
+    assert at.session_state["p6_th_country_concentration_pct"] == 95.0
+    md_after = "\n".join(m.value for m in at.markdown)
+    assert "85.14% of revenue (&lt; 95.0% threshold)" in md_after or "85.14% of revenue (< 95.0% threshold)" in md_after
+
+    # 3. Reset button restores all 7 thresholds cleanly
+    at.button(key="p6_reset_thresholds").click().run()
+    assert len(at.exception) == 0
+    for k, default_val in DEFAULT_INSIGHT_THRESHOLDS.items():
+        assert at.session_state[f"p6_th_{k}"] == float(default_val)
+
+    # 4. Local filters narrow displayed cards without hiding top KPI strip
+    at.multiselect(key="p6_filter_statuses").set_value(["Warning"]).run()
+    assert len(at.exception) == 0
+    md_warn = "\n".join(m.value for m in at.markdown)
+    assert "Showing 4 of 16 rules" in md_warn
+    assert "R01_GEO_CONCENTRATION" in md_warn
+    assert "R10_TOP_PRODUCT_CONCENTRATION" not in md_warn
+    assert "Rules Evaluated" in md_warn
+
+    # 5. Positive-only + Category filter -> R06 only
+    at.multiselect(key="p6_filter_statuses").set_value(["Info"]).run()
+    at.multiselect(key="p6_filter_categories").set_value(["Customers & Retention"]).run()
+    at.toggle(key="p6_positive_only").set_value(True).run()
+    assert len(at.exception) == 0
+    md_pos = "\n".join(m.value for m in at.markdown)
+    assert "Showing 1 of 16 rules" in md_pos
+    assert "R06_REPEAT_ENGINE" in md_pos
+
+    # 6. Local filter matching zero rules renders clean empty state
+    at.text_input(key="p6_keyword").set_value("__NO_SUCH_RULE__").run()
+    assert len(at.exception) == 0
+    assert any("No Insights Match Local Filters" in m.value for m in at.markdown)
+
+    # 7. Global empty-country scope renders clean empty state without errors
+    def _run_page_6_empty() -> None:
+        from config import DB_PATH as _DB
+        from src.db import repository as _repo
+        from src.pages import business_insights as _p6
+        from src.ui.state import ActiveFilters as _AF
+
+        batch = _repo.get_active_batch(_DB)
+        opts = _repo.get_filter_options(_DB)
+        flt = _AF(
+            batch_id=int(batch["batch_id"]),
+            start_date=opts.min_date,
+            end_date=opts.max_date,
+            market_mode="Custom",
+            countries=(),
+            include_non_product=False,
+        )
+        _p6.render(flt, _DB)
+
+    at_empty = AppTest.from_function(_run_page_6_empty, default_timeout=90)
+    at_empty.run()
+    assert len(at_empty.exception) == 0
+    assert any("No Transactions Match Active Filters" in m.value for m in at_empty.markdown)
+
+    # 8. Truncated start date + include_non_product=True surface both amber banners
+    def _run_page_6_caveats() -> None:
+        from config import DB_PATH as _DB
+        from src.db import repository as _repo
+        from src.pages import business_insights as _p6
+        from src.ui.state import ActiveFilters as _AF
+
+        batch = _repo.get_active_batch(_DB)
+        opts = _repo.get_filter_options(_DB)
+        flt = _AF(
+            batch_id=int(batch["batch_id"]),
+            start_date="2011-06-01",
+            end_date=opts.max_date,
+            market_mode="All Markets",
+            countries=None,
+            include_non_product=True,
+        )
+        _p6.render(flt, _DB)
+
+    at_cav = AppTest.from_function(_run_page_6_caveats, default_timeout=90)
+    at_cav.run()
+    assert len(at_cav.exception) == 0
+    md_cav = "\n".join(m.value for m in at_cav.markdown)
+    assert "Window-scoped cohorts" in md_cav
+    assert "Non-product codes included" in md_cav

@@ -849,3 +849,215 @@ def fig_time_to_second_purchase(days_series: pd.Series, median_days: float | Non
     fig.update_yaxes(title_text="Repeat Customers")
     return fig
 
+
+def fig_insight_status_summary(insights_df: pd.DataFrame) -> go.Figure:
+    """Horizontal stacked bar showing Phase 1 rule counts by category and 4 standard statuses.
+
+    Reads precomputed fields from `InsightReport.to_dataframe()` without duplicating rule logic
+    or mutating the caller's DataFrame. Positive highlights remain inside status='Info'.
+    """
+    title = "Rules by Category & Status"
+    required_cols = {"category", "status"}
+    if insights_df.empty or not required_cols.issubset(insights_df.columns):
+        return _empty_figure(title, "No evaluated insight rules match the active scope.", height=340)
+
+    status_order = ("Warning", "Info", "Healthy", "Skipped")
+    status_colors = {
+        "Warning": COLORS["amber"],
+        "Info": COLORS["teal"],
+        "Healthy": COLORS["primary"],
+        "Skipped": "#94A3B8",
+    }
+    canonical_categories = (
+        "Market & Revenue",
+        "Customers & Retention",
+        "Products & Operations",
+        "Data Quality & Risk",
+    )
+
+    work = insights_df.loc[:, list(insights_df.columns)].copy()
+    work["category"] = work["category"].fillna("").astype(str).str.strip()
+    work["status"] = work["status"].fillna("").astype(str).str.strip()
+    work = work.loc[(work["category"] != "") & (work["status"].isin(status_order))]
+    if work.empty:
+        return _empty_figure(title, "No valid insight statuses available to plot.", height=340)
+
+    has_pos_col = "positive_highlight" in work.columns
+    if has_pos_col:
+        work["_is_pos"] = work["positive_highlight"].fillna(False).astype(bool) & (work["status"] == "Info")
+    else:
+        work["_is_pos"] = False
+
+    extra_cats = sorted(c for c in work["category"].unique().tolist() if c not in canonical_categories)
+    ordered_cats = [c for c in canonical_categories if c in set(work["category"])] + extra_cats
+    # Reverse so the first canonical category displays at the top of horizontal bars
+    y_cats = list(reversed(ordered_cats))
+
+    counts = work.groupby(["category", "status"]).size()
+    pos_counts = work.loc[work["_is_pos"]].groupby("category").size()
+
+    fig = go.Figure()
+    for status in status_order:
+        x_vals = [int(counts.get((cat, status), 0)) for cat in y_cats]
+        if status == "Info":
+            custom = [
+                f"{cat} · Info: {cnt} rule(s)"
+                + (f" (incl. {int(pos_counts.get(cat, 0))} Positive)" if int(pos_counts.get(cat, 0)) > 0 else "")
+                for cat, cnt in zip(y_cats, x_vals)
+            ]
+            hover = "%{customdata}<extra></extra>"
+        else:
+            custom = x_vals
+            hover = f"%{{y}} · {status}: %{{x:.0f}} rule(s)<extra></extra>"
+
+        fig.add_trace(
+            go.Bar(
+                y=y_cats,
+                x=x_vals,
+                name=status,
+                orientation="h",
+                marker_color=status_colors[status],
+                customdata=custom,
+                hovertemplate=hover,
+            )
+        )
+
+    max_total = int(work.groupby("category").size().max())
+    fig.update_layout(barmode="stack")
+    _apply_base_layout(fig, title=title, height=340, show_legend=True)
+    fig.update_xaxes(
+        title_text="Rule Count",
+        dtick=1,
+        range=[0, max(1, max_total) + 0.6],
+        showgrid=True,
+        gridcolor="#EDF2EE",
+    )
+    fig.update_yaxes(automargin=True, showgrid=False)
+    fig.update_layout(margin=dict(l=16, r=18, t=86, b=42))
+    return fig
+
+
+def fig_threshold_comparison(comparison_df: pd.DataFrame) -> go.Figure:
+    """Bullet-style comparison of Observed % vs. Threshold % for the 7 adjustable rules.
+
+    Reads precomputed rows from `InsightReport.threshold_comparison_dataframe()` without
+    computing thresholds, reclassifying statuses, or mutating the input DataFrame.
+    """
+    title = "Adjustable Threshold Rules — Observed vs. Threshold (%)"
+    required_cols = {"rule_id", "label", "observed_pct", "threshold_pct", "status"}
+    if comparison_df.empty or not required_cols.issubset(comparison_df.columns):
+        return _empty_figure(title, "No adjustable threshold data available to plot.", height=360)
+
+    status_colors = {
+        "Warning": COLORS["amber"],
+        "Info": COLORS["teal"],
+        "Healthy": COLORS["primary"],
+        "Skipped": "#94A3B8",
+    }
+    short_label_map = {
+        "R01": "Top Country",
+        "R05": "Top 10% Cust",
+        "R07": "M1 Retention",
+        "R09": "At Risk Rev",
+        "R10": "Top 10 SKU",
+        "R13": "Cancelled Val",
+        "R15": "Guest Rev",
+    }
+
+    work = comparison_df.loc[:, list(comparison_df.columns)].copy()
+    obs_num = pd.to_numeric(work["observed_pct"], errors="coerce")
+    th_num = pd.to_numeric(work["threshold_pct"], errors="coerce")
+    obs_finite = obs_num.where(np.isfinite(obs_num), np.nan)
+    th_finite = th_num.where(np.isfinite(th_num), np.nan)
+
+    if obs_finite.isna().all() and th_finite.isna().all():
+        return _empty_figure(title, "No finite observed or threshold percentages to display.", height=360)
+
+    rid_list = work["rule_id"].fillna("").astype(str).str.strip().tolist()
+    short_ids = [rid.split("_", 1)[0] for rid in rid_list]
+    labels_list = work["label"].fillna("").astype(str).str.strip().tolist()
+    statuses_list = work["status"].fillna("Skipped").astype(str).str.strip().tolist()
+    skips_list = (
+        work["skip_reason"].fillna("").astype(str).str.strip().tolist()
+        if "skip_reason" in work.columns
+        else [""] * len(work)
+    )
+    obs_raw = obs_finite.tolist()
+    th_raw = th_finite.tolist()
+
+    # Reverse so the highest-priority rule from InsightReport.items sits at the top
+    rid_list.reverse()
+    short_ids.reverse()
+    labels_list.reverse()
+    statuses_list.reverse()
+    skips_list.reverse()
+    obs_raw.reverse()
+    th_raw.reverse()
+
+    obs_vals = [None if pd.isna(v) else float(v) for v in obs_raw]
+    th_vals = [None if pd.isna(v) else float(v) for v in th_raw]
+    y_labels = [
+        f"{sid} · {short_label_map.get(sid, _truncate(lbl, 16))}"
+        + (" (Skipped)" if st == "Skipped" or ov is None else "")
+        for sid, lbl, st, ov in zip(short_ids, labels_list, statuses_list, obs_vals)
+    ]
+    bar_colors = [status_colors.get(s, "#94A3B8") for s in statuses_list]
+
+    obs_hover = []
+    th_hover = []
+    for rid, lbl, ov, tv, st, sk in zip(rid_list, labels_list, obs_vals, th_vals, statuses_list, skips_list):
+        obs_txt = "—" if ov is None else f"{ov:.2f}%"
+        th_txt = "—" if tv is None else f"{tv:.1f}%"
+        extra = f"<br>Reason: {sk}" if (st == "Skipped" and sk) else ""
+        obs_hover.append(
+            f"<b>{rid}</b><br>{lbl}<br>Observed: {obs_txt}<br>Threshold: {th_txt}<br>Status: {st}{extra}"
+        )
+        th_hover.append(
+            f"<b>{rid}</b><br>{lbl}<br>Threshold: {th_txt}<br>Observed: {obs_txt}<br>Status: {st}{extra}"
+        )
+
+    all_finite = [v for v in (obs_vals + th_vals) if v is not None]
+    min_val = min(0.0, min(all_finite))
+    max_val = max(100.0, max(all_finite) * 1.08)
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            y=y_labels,
+            x=obs_vals,
+            name="Observed % (colored by status)",
+            orientation="h",
+            marker_color=bar_colors,
+            width=0.52,
+            customdata=obs_hover,
+            hovertemplate="%{customdata}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            y=y_labels,
+            x=th_vals,
+            name="Threshold %",
+            mode="markers",
+            marker=dict(
+                symbol="line-ns-open",
+                size=22,
+                color=COLORS["slate"],
+                line=dict(width=2.6, color=COLORS["slate"]),
+            ),
+            customdata=th_hover,
+            hovertemplate="%{customdata}<extra></extra>",
+        )
+    )
+
+    _apply_base_layout(fig, title=title, height=360, show_legend=True)
+    fig.update_xaxes(
+        title_text="Percentage (%)",
+        ticksuffix="%",
+        range=[min_val, max_val],
+        showgrid=True,
+        gridcolor="#EDF2EE",
+    )
+    fig.update_yaxes(automargin=True, showgrid=False)
+    fig.update_layout(margin=dict(l=16, r=20, t=86, b=42))
+    return fig
