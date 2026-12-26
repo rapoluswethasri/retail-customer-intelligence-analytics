@@ -21,7 +21,7 @@ from src.ui.components import (
     render_empty_state,
     render_export_toolbar,
     render_filter_count_badge,
-    render_kpi_card,
+    render_kpi_row,
     render_page_header,
     render_section_header,
 )
@@ -70,48 +70,46 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
     class_a_pct = (100.0 * class_a_count / total_skus) if total_skus > 0 else 0.0
     cancelled_sku_count = int(len(cancelled_skus))
 
-    k1, k2, k3, k4, k5 = st.columns(5)
-    with k1:
-        render_kpi_card(
-            "Active SKUs Sold",
-            format_int(total_skus),
-            "Full eligible population",
-            help_text="Distinct StockCodes with valid completed sales in global filter scope.",
-        )
-    with k2:
-        render_kpi_card(
-            "Avg Realized Unit Price",
-            format_currency(avg_realized_price),
-            "Quantity-weighted",
-            help_text="Total valid product revenue divided by total units sold.",
-        )
-    with k3:
-        render_kpi_card(
-            "Top 10 Products Share",
-            format_pct(top10_share_pct),
-            f"{format_currency(top10_rev, compact=True)} of {format_currency(total_rev, compact=True)}",
-            help_text=(
-                "100 × (sum of revenue for top 10 SKUs / total eligible product revenue). "
-                "Local ABC, keyword, and min-orders filters never alter this denominator."
-            ),
-        )
-    with k4:
-        render_kpi_card(
-            "Class A SKUs (80% Rev)",
-            format_int(class_a_count),
-            f"{format_pct(class_a_pct)} of active SKUs",
-            help_text="Pareto Class A SKUs computed over the full globally filtered population.",
-        )
-    with k5:
-        render_kpi_card(
-            "Top Cancelled SKUs Shown",
-            format_int(cancelled_sku_count),
-            f"{format_int(audit['cancelled_invoice_count'])} 'C' invoices in scope",
-            variant="compact",
-            help_text="Count of top 'C'-prefixed cancelled-invoice SKUs available in chart below (max 10).",
-        )
+    render_kpi_row(
+        [
+            {
+                "label": "Active SKUs Sold",
+                "value": format_int(total_skus),
+                "sublabel": "Full eligible population",
+                "help_text": "Distinct StockCodes with valid completed sales in global filter scope.",
+            },
+            {
+                "label": "Avg Realized Unit Price",
+                "value": format_currency(avg_realized_price),
+                "sublabel": "Quantity-weighted",
+                "help_text": "Total valid product revenue divided by total units sold.",
+            },
+            {
+                "label": "Top 10 Products Share",
+                "value": format_pct(top10_share_pct),
+                "sublabel": f"{format_currency(top10_rev, compact=True)} of {format_currency(total_rev, compact=True)}",
+                "help_text": (
+                    "100 × (sum of revenue for top 10 SKUs / total eligible product revenue). "
+                    "Local ABC, keyword, and min-orders filters never alter this denominator."
+                ),
+            },
+            {
+                "label": "Class A SKUs (80% Rev)",
+                "value": format_int(class_a_count),
+                "sublabel": f"{format_pct(class_a_pct)} of active SKUs",
+                "help_text": "Pareto Class A SKUs computed over the full globally filtered population.",
+            },
+            {
+                "label": "Top Cancelled SKUs Shown",
+                "value": format_int(cancelled_sku_count),
+                "sublabel": f"{format_int(audit['cancelled_invoice_count'])} 'C' invoices in scope",
+                "variant": "compact",
+                "help_text": "Count of top 'C'-prefixed cancelled-invoice SKUs available in chart below (max 10).",
+            },
+        ]
+    )
 
-    st.markdown("<div style='height:0.65rem'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:0.3rem'></div>", unsafe_allow_html=True)
 
     # ---------------- Display Controls for Top / Bottom N ----------------
     c_sort, c_n, c_min = st.columns([1.4, 0.9, 1.3])
@@ -248,13 +246,16 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
             width="stretch",
             hide_index=True,
             column_config={
-                "SKU": st.column_config.TextColumn(width="small"),
-                "Description": st.column_config.TextColumn(width="medium"),
-                "ABC": st.column_config.TextColumn(width="small"),
+                "SKU": st.column_config.TextColumn(),
+                "Description": st.column_config.TextColumn(width="large"),
+                "ABC": st.column_config.TextColumn(),
                 "Revenue (£)": st.column_config.NumberColumn(format="£%,.2f"),
-                "Avg £": st.column_config.NumberColumn(format="£%,.2f"),
                 "Share %": st.column_config.NumberColumn(format="%.2f%%"),
                 "Cum. %": st.column_config.NumberColumn(format="%.1f%%"),
+                "Units": st.column_config.NumberColumn(format="%d"),
+                "Orders": st.column_config.NumberColumn(format="%d"),
+                "Custs": st.column_config.NumberColumn(format="%d"),
+                "Avg £": st.column_config.NumberColumn(format="£%,.2f"),
             },
         )
 

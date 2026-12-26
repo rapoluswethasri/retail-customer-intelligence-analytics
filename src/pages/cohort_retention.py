@@ -17,10 +17,11 @@ from src.ui.charts import (
 from src.ui.components import (
     PLOTLY_CONFIG,
     format_scope_subtitle,
+    render_banner_pair,
     render_disclosure_banner,
     render_empty_state,
     render_export_toolbar,
-    render_kpi_card,
+    render_kpi_row,
     render_page_header,
     render_section_header,
 )
@@ -67,19 +68,12 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
         return
 
     # ---------------- Scope, Partial-Month & Non-CLV Disclosure Banners ----------------
-    b1, b2 = st.columns(2, gap="small")
-    with b1:
-        render_disclosure_banner(
-            f"Customer-level scope: excludes {format_int(res.excluded_guest_rows)} guest rows "
-            f"({format_currency(res.excluded_guest_revenue)}) missing CustomerID.",
-            tone="info",
-        )
-    with b2:
-        render_disclosure_banner(
-            "Average Observed Revenue per Active Customer measures historical observed revenue "
-            f"in each cell divided by active customers in that cell. {HISTORICAL_REVENUE_DISCLOSURE}",
-            tone="info",
-        )
+    render_banner_pair(
+        f"Customer-level scope: excludes {format_int(res.excluded_guest_rows)} guest rows "
+        f"({format_currency(res.excluded_guest_revenue)}) missing CustomerID.",
+        "Average Observed Revenue per Active Customer measures historical observed revenue "
+        f"in each cell divided by active customers in that cell. {HISTORICAL_REVENUE_DISCLOSURE}",
+    )
 
     if res.is_window_truncated:
         render_disclosure_banner(
@@ -103,90 +97,91 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
         )
 
     # ---------------- Top 5 Complete-Month KPI Cards ----------------
-    k1, k2, k3, k4, k5 = st.columns(5)
-    with k1:
-        if kpis["m1_weighted_retention_pct"] is not None:
-            m1_val = format_pct(kpis["m1_weighted_retention_pct"])
-            m1_sub = (
-                f"{format_int(kpis['m1_eligible_active'])} / {format_int(kpis['m1_eligible_cohort_size_sum'])} "
-                f"({kpis['m1_eligible_cohort_count']} eligible cohorts)"
-            )
-        else:
-            m1_val = "—"
-            m1_sub = "0 eligible complete cohorts"
-        render_kpi_card(
-            "Month-1 Retention (Weighted)",
-            m1_val,
-            m1_sub,
-            help_text=(
-                "R(1) = 100 × sum(active at M1) / sum(original cohort size) strictly across "
-                "cohorts with complete acquisition and M1 target months."
-            ),
+    if kpis["m1_weighted_retention_pct"] is not None:
+        m1_val = format_pct(kpis["m1_weighted_retention_pct"])
+        m1_sub = (
+            f"{format_int(kpis['m1_eligible_active'])} / {format_int(kpis['m1_eligible_cohort_size_sum'])} "
+            f"({kpis['m1_eligible_cohort_count']} eligible cohorts)"
         )
-    with k2:
-        if kpis["m3_weighted_retention_pct"] is not None:
-            m3_val = format_pct(kpis["m3_weighted_retention_pct"])
-            m3_sub = (
-                f"{format_int(kpis['m3_eligible_active'])} / {format_int(kpis['m3_eligible_cohort_size_sum'])} "
-                f"({kpis['m3_eligible_cohort_count']} eligible cohorts)"
-            )
-        else:
-            m3_val = "—"
-            m3_sub = "0 eligible complete cohorts"
-        render_kpi_card(
-            "Month-3 Retention (Weighted)",
-            m3_val,
-            m3_sub,
-            help_text=(
-                "R(3) = 100 × sum(active at M3) / sum(original cohort size) strictly across "
-                "cohorts with complete acquisition and M3 target months."
-            ),
-        )
-    with k3:
-        avg_size = (
-            format_int(kpis["avg_complete_cohort_size"])
-            if kpis["avg_complete_cohort_size"] is not None
-            else "—"
-        )
-        render_kpi_card(
-            "Avg Complete Cohort Size",
-            avg_size,
-            f"{kpis['complete_cohorts']} complete of {kpis['total_cohorts']} cohorts",
-            help_text="Mean initial size across complete acquisition months only.",
-        )
-    with k4:
-        med_2nd = (
-            format_days(kpis["median_days_to_second"], decimals=0)
-            if kpis["median_days_to_second"] is not None
-            else "—"
-        )
-        render_kpi_card(
-            "Median Days to 2nd Order",
-            med_2nd,
-            f"{format_int(kpis['same_day_repeat_count'])} same-day · {format_int(kpis['repeat_customers_count'])} repeat",
-            help_text=(
-                "Calendar-day gap between each repeat customer's 1st and 2nd distinct order "
-                "(earliest InvoiceDate per invoice_no). Excludes one-time buyers."
-            ),
-        )
-    with k5:
-        if kpis["best_m1_complete_cohort"] is not None:
-            best_val = kpis["best_m1_complete_cohort"]
-            best_sub = (
-                f"{format_pct(kpis['best_m1_complete_retention_pct'])} "
-                f"(n={format_int(kpis['best_m1_complete_cohort_size'])})"
-            )
-        else:
-            best_val = "—"
-            best_sub = "0 eligible M1 cohorts"
-        render_kpi_card(
-            "Best Complete M1 Cohort",
-            best_val,
-            best_sub,
-            help_text="Highest M1 retention strictly among cohorts eligible at index 1.",
-        )
+    else:
+        m1_val = "—"
+        m1_sub = "0 eligible complete cohorts"
 
-    st.markdown("<div style='height:0.65rem'></div>", unsafe_allow_html=True)
+    if kpis["m3_weighted_retention_pct"] is not None:
+        m3_val = format_pct(kpis["m3_weighted_retention_pct"])
+        m3_sub = (
+            f"{format_int(kpis['m3_eligible_active'])} / {format_int(kpis['m3_eligible_cohort_size_sum'])} "
+            f"({kpis['m3_eligible_cohort_count']} eligible cohorts)"
+        )
+    else:
+        m3_val = "—"
+        m3_sub = "0 eligible complete cohorts"
+
+    avg_size = (
+        format_int(kpis["avg_complete_cohort_size"])
+        if kpis["avg_complete_cohort_size"] is not None
+        else "—"
+    )
+    med_2nd = (
+        format_days(kpis["median_days_to_second"], decimals=0)
+        if kpis["median_days_to_second"] is not None
+        else "—"
+    )
+    if kpis["best_m1_complete_cohort"] is not None:
+        best_val = kpis["best_m1_complete_cohort"]
+        best_sub = (
+            f"{format_pct(kpis['best_m1_complete_retention_pct'])} "
+            f"(n={format_int(kpis['best_m1_complete_cohort_size'])})"
+        )
+    else:
+        best_val = "—"
+        best_sub = "0 eligible M1 cohorts"
+
+    render_kpi_row(
+        [
+            {
+                "label": "Month-1 Retention (Weighted)",
+                "value": m1_val,
+                "sublabel": m1_sub,
+                "help_text": (
+                    "R(1) = 100 × sum(active at M1) / sum(original cohort size) strictly across "
+                    "cohorts with complete acquisition and M1 target months."
+                ),
+            },
+            {
+                "label": "Month-3 Retention (Weighted)",
+                "value": m3_val,
+                "sublabel": m3_sub,
+                "help_text": (
+                    "R(3) = 100 × sum(active at M3) / sum(original cohort size) strictly across "
+                    "cohorts with complete acquisition and M3 target months."
+                ),
+            },
+            {
+                "label": "Avg Complete Cohort Size",
+                "value": avg_size,
+                "sublabel": f"{kpis['complete_cohorts']} complete of {kpis['total_cohorts']} cohorts",
+                "help_text": "Mean initial size across complete acquisition months only.",
+            },
+            {
+                "label": "Median Days to 2nd Order",
+                "value": med_2nd,
+                "sublabel": f"{format_int(kpis['same_day_repeat_count'])} same-day · {format_int(kpis['repeat_customers_count'])} repeat",
+                "help_text": (
+                    "Calendar-day gap between each repeat customer's 1st and 2nd distinct order "
+                    "(earliest InvoiceDate per invoice_no). Excludes one-time buyers."
+                ),
+            },
+            {
+                "label": "Best Complete M1 Cohort",
+                "value": best_val,
+                "sublabel": best_sub,
+                "help_text": "Highest M1 retention strictly among cohorts eligible at index 1.",
+            },
+        ]
+    )
+
+    st.markdown("<div style='height:0.25rem'></div>", unsafe_allow_html=True)
 
     # ---------------- Cohort Heatmap (With Display-Only Metric & Row Controls) ----------------
     all_cohort_months = list(res.cohort_sizes.index)

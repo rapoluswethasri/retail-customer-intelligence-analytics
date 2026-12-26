@@ -525,11 +525,23 @@ def fig_pareto_curve(product_df: pd.DataFrame) -> go.Figure:
             hovertemplate="%{x:.1f}% of SKUs<br>Cumulative Revenue: %{y:.1f}%<extra></extra>",
         )
     )
-    fig.add_hline(y=80, line_dash="dash", line_color=COLORS["primary"], annotation_text="Class A (80%)")
-    fig.add_hline(y=95, line_dash="dot", line_color=COLORS["amber"], annotation_text="Class B (95%)")
+    fig.add_hline(
+        y=80,
+        line_dash="dash",
+        line_color=COLORS["primary"],
+        annotation_text="Class A (80%)",
+        annotation_position="bottom right",
+    )
+    fig.add_hline(
+        y=95,
+        line_dash="dot",
+        line_color=COLORS["amber"],
+        annotation_text="Class B (95%)",
+        annotation_position="top left",
+    )
     _apply_base_layout(fig, title="Pareto / ABC Concentration Curve (Full Population)", height=360, show_legend=False)
     fig.update_xaxes(title_text="% of Eligible SKUs (Ranked by Revenue)", ticksuffix="%", showgrid=True, gridcolor="#EDF2EE")
-    fig.update_yaxes(title_text="Cumulative Revenue %", ticksuffix="%", range=[0, 104])
+    fig.update_yaxes(title_text="Cumulative Revenue %", ticksuffix="%", range=[0, 108])
     return fig
 
 

@@ -21,11 +21,12 @@ from src.ui.charts import fig_insight_status_summary, fig_threshold_comparison
 from src.ui.components import (
     PLOTLY_CONFIG,
     format_scope_subtitle,
+    render_banner_pair,
     render_disclosure_banner,
     render_empty_state,
     render_export_toolbar,
     render_filter_count_badge,
-    render_kpi_card,
+    render_kpi_row,
     render_page_header,
     render_partial_month_notice,
     render_section_header,
@@ -408,13 +409,7 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
             tone="amber",
         )
 
-    st.markdown(
-        f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0.75rem;align-items:stretch;margin-bottom:0.85rem;">'
-        f'<div class="rip-banner info" style="margin-bottom:0;height:100%;">{html.escape(HISTORICAL_REVENUE_DISCLOSURE)}</div>'
-        f'<div class="rip-banner info" style="margin-bottom:0;height:100%;">{html.escape(EXCLUSION_CANCELLATION_DISCLOSURE)}</div>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
+    render_banner_pair(HISTORICAL_REVENUE_DISCLOSURE, EXCLUSION_CANCELLATION_DISCLOSURE)
 
     # ---------------- Top 4 KPI Summary Cards (Full Evaluated Rule Set) ----------------
     total_rules = len(report.items)
@@ -423,46 +418,45 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
     healthy_cnt = report.status_counts["Healthy"]
     skipped_cnt = report.status_counts["Skipped"]
     evaluated_active = total_rules - skipped_cnt
+    pos_sub = (
+        f"Incl. {format_int(report.positive_info_count)} Positive highlight(s)"
+        if report.positive_info_count > 0
+        else "Contextual & guardrail signals"
+    )
 
-    k1, k2, k3, k4 = st.columns(4)
-    with k1:
-        render_kpi_card(
-            "Rules Evaluated",
-            format_int(total_rules),
-            f"{format_int(evaluated_active)} evaluated · {len(report.thresholds_used)} editable thresholds",
-            help_text="Full evaluated rule set (unaffected by local category/status/keyword filters).",
-        )
-    with k2:
-        render_kpi_card(
-            "Warning",
-            format_int(warn_cnt),
-            "Priority findings to review" if warn_cnt > 0 else "No active warnings",
-            variant="warning" if warn_cnt > 0 else "default",
-            help_text="Rules meeting or crossing their Warning threshold.",
-        )
-    with k3:
-        pos_sub = (
-            f"Incl. {format_int(report.positive_info_count)} Positive highlight(s)"
-            if report.positive_info_count > 0
-            else "Contextual & guardrail signals"
-        )
-        render_kpi_card(
-            "Info",
-            format_int(info_cnt),
-            pos_sub,
-            variant="default",
-            help_text="Informational findings, guardrails, and positive factual highlights.",
-        )
-    with k4:
-        render_kpi_card(
-            "Healthy / Skipped",
-            f"{format_int(healthy_cnt)} / {format_int(skipped_cnt)}",
-            "Passing rules / insufficient scope",
-            variant="default",
-            help_text="Rules passing thresholds cleanly vs. skipped due to scope or sample-size guards.",
-        )
+    render_kpi_row(
+        [
+            {
+                "label": "Rules Evaluated",
+                "value": format_int(total_rules),
+                "sublabel": f"{format_int(evaluated_active)} evaluated · {len(report.thresholds_used)} editable thresholds",
+                "help_text": "Full evaluated rule set (unaffected by local category/status/keyword filters).",
+            },
+            {
+                "label": "Warning",
+                "value": format_int(warn_cnt),
+                "sublabel": "Priority findings to review" if warn_cnt > 0 else "No active warnings",
+                "variant": "warning" if warn_cnt > 0 else "default",
+                "help_text": "Rules meeting or crossing their Warning threshold.",
+            },
+            {
+                "label": "Info",
+                "value": format_int(info_cnt),
+                "sublabel": pos_sub,
+                "variant": "default",
+                "help_text": "Informational findings, guardrails, and positive factual highlights.",
+            },
+            {
+                "label": "Healthy / Skipped",
+                "value": f"{format_int(healthy_cnt)} / {format_int(skipped_cnt)}",
+                "sublabel": "Passing rules / insufficient scope",
+                "variant": "default",
+                "help_text": "Rules passing thresholds cleanly vs. skipped due to scope or sample-size guards.",
+            },
+        ]
+    )
 
-    st.markdown("<div style='height:0.65rem'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:0.25rem'></div>", unsafe_allow_html=True)
 
     # ---------------- Fixed Rule Constants (Read-Only Expander) ----------------
     with st.expander("Fixed Rule Constants & Minimum Sample Guards (Read-Only)", expanded=False):
@@ -477,7 +471,12 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
             fixed_df,
             width="stretch",
             hide_index=True,
-            column_config={"Purpose": st.column_config.TextColumn(width="large")},
+            height=425,
+            column_config={
+                "Constant": st.column_config.TextColumn(),
+                "Value": st.column_config.NumberColumn(),
+                "Purpose": st.column_config.TextColumn(width="large"),
+            },
         )
 
     # ---------------- Accepted Phase 2 Synthesis Charts (Full Evaluated Set) ----------------

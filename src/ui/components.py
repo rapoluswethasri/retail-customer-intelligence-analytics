@@ -67,6 +67,28 @@ def render_section_header(title: str, caption: str = "") -> None:
     )
 
 
+def _build_kpi_card_html(
+    label: str,
+    value: str,
+    sublabel: str = "",
+    variant: str = "default",
+    help_text: str | None = None,
+) -> str:
+    """Return single-line HTML for a KPI card (safe from CommonMark blank-line exits)."""
+    cls = "rip-kpi-card"
+    if variant in {"compact", "warning", "danger"}:
+        cls += f" {variant}"
+    sub_html = f'<div class="rip-kpi-sub">{html.escape(sublabel)}</div>' if sublabel else ""
+    title_attr = f' title="{html.escape(help_text)}"' if help_text else ""
+    return (
+        f'<div class="{cls}"{title_attr}>'
+        f'<div class="rip-kpi-label">{html.escape(label)}</div>'
+        f'<div class="rip-kpi-value">{html.escape(value)}</div>'
+        f'{sub_html}'
+        f'</div>'
+    )
+
+
 def render_kpi_card(
     label: str,
     value: str,
@@ -75,19 +97,30 @@ def render_kpi_card(
     help_text: str | None = None,
 ) -> None:
     """Render a styled white-and-green SaaS KPI card."""
-    cls = "rip-kpi-card"
-    if variant in {"compact", "warning", "danger"}:
-        cls += f" {variant}"
-    sub_html = f'<div class="rip-kpi-sub">{html.escape(sublabel)}</div>' if sublabel else ""
-    title_attr = f' title="{html.escape(help_text)}"' if help_text else ""
     st.markdown(
-        f"""
-        <div class="{cls}"{title_attr}>
-            <div class="rip-kpi-label">{html.escape(label)}</div>
-            <div class="rip-kpi-value">{html.escape(value)}</div>
-            {sub_html}
-        </div>
-        """,
+        _build_kpi_card_html(label, value, sublabel=sublabel, variant=variant, help_text=help_text),
+        unsafe_allow_html=True,
+    )
+
+
+def render_kpi_row(cards: list[dict[str, Any]], compact_row: bool = False) -> None:
+    """Render a responsive equal-height grid row of KPI cards."""
+    if not cards:
+        return
+    cols = len(cards)
+    grid_cls = "rip-kpi-grid compact-row" if compact_row else "rip-kpi-grid"
+    cards_html = "".join(
+        _build_kpi_card_html(
+            label=str(card["label"]),
+            value=str(card["value"]),
+            sublabel=str(card.get("sublabel", "")),
+            variant=str(card.get("variant", "default")),
+            help_text=card.get("help_text"),
+        )
+        for card in cards
+    )
+    st.markdown(
+        f'<div class="{grid_cls}" style="--rip-kpi-cols:{cols};">{cards_html}</div>',
         unsafe_allow_html=True,
     )
 
@@ -96,6 +129,24 @@ def render_disclosure_banner(text: str, tone: str = "info") -> None:
     """Render a left-accented disclosure/callout banner ('info' or 'amber')."""
     cls = "rip-banner amber" if tone == "amber" else "rip-banner info"
     st.markdown(f'<div class="{cls}">{html.escape(text)}</div>', unsafe_allow_html=True)
+
+
+def render_banner_pair(
+    left_text: str,
+    right_text: str,
+    left_tone: str = "info",
+    right_tone: str = "info",
+) -> None:
+    """Render two side-by-side equal-height disclosure banners (stacks cleanly on narrow screens)."""
+    left_cls = "rip-banner amber" if left_tone == "amber" else "rip-banner info"
+    right_cls = "rip-banner amber" if right_tone == "amber" else "rip-banner info"
+    st.markdown(
+        f'<div class="rip-banner-grid">'
+        f'<div class="{left_cls}">{html.escape(left_text)}</div>'
+        f'<div class="{right_cls}">{html.escape(right_text)}</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def render_partial_month_notice(partial_months: tuple[str, ...]) -> None:

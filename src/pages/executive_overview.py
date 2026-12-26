@@ -21,7 +21,7 @@ from src.ui.components import (
     render_disclosure_banner,
     render_empty_state,
     render_export_toolbar,
-    render_kpi_card,
+    render_kpi_row,
     render_page_header,
     render_partial_month_notice,
     render_section_header,
@@ -63,82 +63,79 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
 
     render_partial_month_notice(kpis.partial_months_present)
 
-    # Row 1: Primary KPI Strip
-    c1, c2, c3, c4, c5 = st.columns(5)
-    with c1:
-        render_kpi_card(
-            "Total Revenue",
-            format_currency(kpis.total_revenue, compact=True),
-            f"Exact: {format_currency(kpis.total_revenue)}",
-            help_text="Sum of valid completed sales line revenue (includes guest orders).",
-        )
-    with c2:
-        render_kpi_card(
-            "Total Orders",
-            format_int(kpis.total_orders),
-            f"Incl. {format_int(kpis.guest_order_count)} guest orders",
-            help_text="Distinct non-cancelled invoice numbers in active filter scope.",
-        )
-    with c3:
-        render_kpi_card(
-            "Identified Customers",
-            format_int(kpis.identified_customers),
-            "Excludes guest checkouts",
-            help_text="Distinct non-null CustomerID values with valid purchases.",
-        )
-    with c4:
-        render_kpi_card(
-            "Units Sold",
-            format_int(kpis.units_sold, compact=True),
-            f"Exact: {format_int(kpis.units_sold)}",
-            help_text="Total valid unit quantities sold.",
-        )
-    with c5:
-        render_kpi_card(
-            "Mean Order Value",
-            format_currency(kpis.mean_order_value),
-            f"Median {format_currency(kpis.median_order_value)} · IQR {format_currency(kpis.order_value_iqr)}",
-            help_text="Mean invoice value alongside median & IQR to highlight wholesale order skew.",
-        )
-
-    st.markdown("<div style='height:0.55rem'></div>", unsafe_allow_html=True)
+    # Row 1: Primary KPI Strip (equal-height responsive grid)
+    render_kpi_row(
+        [
+            {
+                "label": "Total Revenue",
+                "value": format_currency(kpis.total_revenue, compact=True),
+                "sublabel": f"Exact: {format_currency(kpis.total_revenue)}",
+                "help_text": "Sum of valid completed sales line revenue (includes guest orders).",
+            },
+            {
+                "label": "Total Orders",
+                "value": format_int(kpis.total_orders),
+                "sublabel": f"Incl. {format_int(kpis.guest_order_count)} guest orders",
+                "help_text": "Distinct non-cancelled invoice numbers in active filter scope.",
+            },
+            {
+                "label": "Identified Customers",
+                "value": format_int(kpis.identified_customers),
+                "sublabel": "Excludes guest checkouts",
+                "help_text": "Distinct non-null CustomerID values with valid purchases.",
+            },
+            {
+                "label": "Units Sold",
+                "value": format_int(kpis.units_sold, compact=True),
+                "sublabel": f"Exact: {format_int(kpis.units_sold)}",
+                "help_text": "Total valid unit quantities sold.",
+            },
+            {
+                "label": "Mean Order Value",
+                "value": format_currency(kpis.mean_order_value),
+                "sublabel": f"Median {format_currency(kpis.median_order_value)} · IQR {format_currency(kpis.order_value_iqr)}",
+                "help_text": "Mean invoice value alongside median & IQR to highlight wholesale order skew.",
+            },
+        ]
+    )
 
     # Row 2: Secondary Context Strip (scoped identically to active filters)
-    s1, s2, s3 = st.columns(3)
-    with s1:
-        cancel_share_str = (
-            format_pct(kpis.cancelled_value_share_pct)
-            if kpis.cancelled_value_share_pct is not None
-            else "—"
-        )
-        render_kpi_card(
-            "Cancelled Invoice Value Share (%)",
-            cancel_share_str,
-            f"{format_int(kpis.cancelled_invoice_count)} 'C' invoices · {format_currency(audit['cancelled_value'])}",
-            variant="danger" if (kpis.cancelled_value_share_pct or 0.0) >= 5.0 else "compact",
-            help_text=(
-                "100 × cancelled_value / (total_revenue + cancelled_value) using 'C'-prefixed "
-                "cancelled invoices only, scoped identically to active filters."
-            ),
-        )
-    with s2:
-        render_kpi_card(
-            "Guest Revenue Share (%)",
-            format_pct(kpis.guest_revenue_pct),
-            f"{format_currency(kpis.guest_revenue)} across {format_int(kpis.guest_order_count)} orders",
-            variant="compact",
-            help_text="Valid sales without CustomerID; included here, excluded from RFM & cohorts.",
-        )
-    with s3:
-        render_kpi_card(
-            "Non-'C' Negative Qty Adjustments",
-            format_int(audit["negative_adj_row_count"]),
-            f"{format_int(audit['negative_adj_units'])} abs. units · {format_currency(audit['negative_adj_value'])}",
-            variant="compact",
-            help_text="Non-'C' negative-quantity records quarantined separately from cancelled invoices.",
-        )
+    cancel_share_str = (
+        format_pct(kpis.cancelled_value_share_pct)
+        if kpis.cancelled_value_share_pct is not None
+        else "—"
+    )
+    render_kpi_row(
+        [
+            {
+                "label": "Cancelled Invoice Value Share (%)",
+                "value": cancel_share_str,
+                "sublabel": f"{format_int(kpis.cancelled_invoice_count)} 'C' invoices · {format_currency(audit['cancelled_value'])}",
+                "variant": "danger" if (kpis.cancelled_value_share_pct or 0.0) >= 5.0 else "compact",
+                "help_text": (
+                    "100 × cancelled_value / (total_revenue + cancelled_value) using 'C'-prefixed "
+                    "cancelled invoices only, scoped identically to active filters."
+                ),
+            },
+            {
+                "label": "Guest Revenue Share (%)",
+                "value": format_pct(kpis.guest_revenue_pct),
+                "sublabel": f"{format_currency(kpis.guest_revenue)} across {format_int(kpis.guest_order_count)} orders",
+                "variant": "compact",
+                "help_text": "Valid sales without CustomerID; included here, excluded from RFM & cohorts.",
+            },
+            {
+                "label": "Non-'C' Negative Qty Adjustments",
+                "value": format_int(audit["negative_adj_row_count"]),
+                "sublabel": f"{format_int(audit['negative_adj_units'])} abs. units · {format_currency(audit['negative_adj_value'])}",
+                "variant": "compact",
+                "help_text": "Non-'C' negative-quantity records quarantined separately from cancelled invoices.",
+            },
+        ],
+        compact_row=True,
+    )
 
-    st.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:0.25rem'></div>", unsafe_allow_html=True)
 
     # Visual Row 1: Monthly Trend & UK vs. International
     left1, right1 = st.columns([1.65, 1.0], gap="medium")

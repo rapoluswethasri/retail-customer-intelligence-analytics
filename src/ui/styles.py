@@ -14,6 +14,8 @@ CUSTOM_CSS = f"""
     .block-container {{
         padding-top: 1.4rem;
         padding-bottom: 2.5rem;
+        padding-left: 1.85rem;
+        padding-right: 1.85rem;
         max-width: 1440px;
     }}
 
@@ -24,6 +26,23 @@ CUSTOM_CSS = f"""
     }}
     section[data-testid="stSidebar"] .block-container {{
         padding-top: 1.1rem;
+    }}
+    /* Allow long sidebar nav labels to wrap cleanly without widening sidebar */
+    section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"] {{
+        align-items: flex-start;
+        padding-top: 0.34rem;
+        padding-bottom: 0.34rem;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"] span,
+    section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"] p {{
+        white-space: normal;
+        overflow: visible;
+        text-overflow: unset;
+        line-height: 1.25;
+        overflow-wrap: break-word;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stSidebarNavLink"] span[data-testid="stIconEmoji"] {{
+        flex-shrink: 0;
     }}
 
     /* Brand mark in sidebar */
@@ -77,7 +96,17 @@ CUSTOM_CSS = f"""
         margin: 0.25rem 0 0 0;
     }}
 
-    /* KPI Cards */
+    /* KPI Cards & Equal-Height Responsive Grid */
+    .rip-kpi-grid {{
+        display: grid;
+        grid-template-columns: repeat(var(--rip-kpi-cols, 5), minmax(0, 1fr));
+        gap: 0.75rem;
+        align-items: stretch;
+        margin-bottom: 0.65rem;
+    }}
+    .rip-kpi-grid.compact-row {{
+        margin-bottom: 0.75rem;
+    }}
     .rip-kpi-card {{
         background-color: {COLORS["bg"]};
         border: 1px solid {COLORS["border"]};
@@ -89,6 +118,10 @@ CUSTOM_CSS = f"""
         display: flex;
         flex-direction: column;
         justify-content: space-between;
+        gap: 0.2rem;
+    }}
+    .rip-kpi-grid .rip-kpi-card {{
+        height: 100%;
     }}
     .rip-kpi-card.compact {{
         border-top: 2px solid {COLORS["teal"]};
@@ -108,8 +141,9 @@ CUSTOM_CSS = f"""
         text-transform: uppercase;
         letter-spacing: 0.03em;
         color: {COLORS["muted"]};
-        margin-bottom: 0.25rem;
+        margin-bottom: 0.15rem;
         line-height: 1.25;
+        overflow-wrap: break-word;
     }}
     .rip-kpi-value {{
         font-size: 1.48rem;
@@ -117,6 +151,7 @@ CUSTOM_CSS = f"""
         color: {COLORS["primary_dark"]};
         letter-spacing: -0.02em;
         line-height: 1.2;
+        overflow-wrap: break-word;
     }}
     .rip-kpi-card.compact .rip-kpi-value {{
         font-size: 1.22rem;
@@ -130,11 +165,29 @@ CUSTOM_CSS = f"""
     .rip-kpi-sub {{
         font-size: 0.73rem;
         color: {COLORS["slate_mid"]};
-        margin-top: 0.25rem;
-        line-height: 1.3;
+        margin-top: 0.15rem;
+        line-height: 1.32;
+        overflow-wrap: break-word;
+    }}
+    @media (max-width: 1100px) {{
+        .rip-kpi-grid {{
+            grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+        }}
+    }}
+    @media (max-width: 640px) {{
+        .rip-kpi-grid {{
+            grid-template-columns: 1fr;
+        }}
     }}
 
-    /* Disclosure / Callout Banners */
+    /* Disclosure / Callout Banners & Equal-Height Pair Grid */
+    .rip-banner-grid {{
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem;
+        align-items: stretch;
+        margin-bottom: 0.85rem;
+    }}
     .rip-banner {{
         background-color: {COLORS["surface"]};
         border: 1px solid {COLORS["border"]};
@@ -144,10 +197,15 @@ CUSTOM_CSS = f"""
         font-size: 0.81rem;
         color: {COLORS["slate_mid"]};
         margin-bottom: 0.85rem;
-        line-height: 1.4;
+        line-height: 1.42;
         min-height: 68px;
         display: flex;
         align-items: center;
+    }}
+    .rip-banner-grid .rip-banner {{
+        margin-bottom: 0;
+        height: 100%;
+        min-height: 76px;
     }}
     .rip-banner.amber {{
         background-color: #FFFBEB;
@@ -160,6 +218,11 @@ CUSTOM_CSS = f"""
         border-color: {COLORS["border"]};
         border-left-color: {COLORS["teal"]};
         color: {COLORS["slate_mid"]};
+    }}
+    @media (max-width: 900px) {{
+        .rip-banner-grid {{
+            grid-template-columns: 1fr;
+        }}
     }}
 
     /* Section Headers */

@@ -331,7 +331,7 @@ def render(filters: ActiveFilters, db_path: Path = DB_PATH) -> None:
     )
 
     # ---------------- Top Workbench: Editor (Left) + Library & Schema (Right) ----------------
-    col_editor, col_side = st.columns([1.8, 1.0], gap="medium")
+    col_editor, col_side = st.columns([1.35, 1.25], gap="medium")
 
     starter_by_id = {q.query_id: q for q in starters}
     with col_editor:
